@@ -196,6 +196,110 @@ app.post('/api/admin/delete-user', async (req, res) => {
     res.json({ success: true });
 });
 
+// ============================================
+// 8. پشکنینی کۆد (کۆدەکان تەنها لێرە لەسەر سێرڤەر دەمێننەوە)
+// ============================================
+// 👇 کۆدەکانی خۆت لێرە بنووسە (هەر کۆدێک لە نێوان ' ' و بە فاریزە جیا بکرێتەوە)
+const VALID_CODES = [
+    'CODE-1111',
+    'CODE-2222',
+    'CODE-3333'
+];
+
+// 👇 لینکی دابەزاندن - تەنها لەسەر سێرڤەر دەمێنێتەوە و دوای کۆدی دروست دەدرێتە بەکارهێنەر
+const DOWNLOAD_LINK = 'https://www.mediafire.com/file/6rh8gj32924xnsi/GTA_San_Andreas_-_The_Definitive_Edition_kurdish.zip/file';
+
+// ڕێگری لە حەدس کردنی کۆد: 10 هەوڵ لە خولەکێکدا بۆ هەر IP
+const codeAttempts = new Map();
+function tooManyAttempts(ip) {
+    const now = Date.now();
+    const list = (codeAttempts.get(ip) || []).filter(t => now - t < 60000);
+    list.push(now);
+    codeAttempts.set(ip, list);
+    return list.length > 10;
+}
+
+// ڕیز بۆ ئەوەی دوو کەس لە یەک کاتدا یەک کۆد بەکار نەهێنن
+let redeemQueue = Promise.resolve();
+
+app.post('/api/redeem-code', (req, res) => {
+    redeemQueue = redeemQueue.then(() => handleRedeem(req, res)).catch(err => {
+        console.error('redeem error:', err);
+        if (!res.headersSent) res.status(500).json({ success: false, message: 'هەڵەیەک ڕوویدا' });
+    });
+});
+
+async function handleRedeem(req, res) {
+    const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    if (tooManyAttempts(ip)) {
+        return res.status(429).json({ success: false, message: 'هەوڵی زۆرت دا، تکایە کەمێک چاوەڕێ بکە' });
+    }
+
+    const { userId } = req.body;
+    const code = String(req.body.code || '').trim().toLowerCase();
+
+    if (!userId || !code) {
+        return res.status(400).json({ success: false, message: 'تکایە کۆدەکە بنووسە' });
+    }
+
+    const data = await loadUsersFromJSONBin();
+    const users = data.users || [];
+
+    const me = users.find(u => u.id === userId);
+    if (!me) {
+        return res.status(401).json({ success: false, message: 'سەرەتا بچۆ ژوورەوە' });
+    }
+
+    // ئایا ئەم کۆدە لە لیستی کۆدە دروستەکانە؟
+    const isValid = VALID_CODES.some(c => c.trim().toLowerCase() === code);
+    if (!isValid) {
+        return res.json({ success: false, message: 'ئەم کۆدە هەڵەیە' });
+    }
+
+    // ئایا کەسێک پێشتر بەکاری هێناوە؟
+    const owner = users.find(u => (u.usedCodes || []).includes(code));
+    if (owner) {
+        if (owner.id === me.id) {
+            return res.json({ success: false, message: 'تۆ پێشتر ئەم کۆدەت بەکارهێناوە' });
+        }
+        return res.json({ success: false, message: 'ئەم کۆدە پێشتر بەکارهێنەرێکی تر بەکاری هێناوە' });
+    }
+
+    // تۆمارکردنی کۆدەکە بۆ ئەم بەکارهێنەرە
+    me.usedCodes = [...(me.usedCodes || []), code];
+
+    // 👇 ئەگەر دەتەوێت پاداشتێک بدەیتە بەکارهێنەر، لێرە بینووسە. نموونە:
+    // me.level = (me.level || 1) + 1;
+
+    const saved = await saveUsersToJSONBin(users);
+    if (!saved) {
+        return res.status(500).json({ success: false, message: 'هەڵە لە پاشەکەوتکردن' });
+    }
+
+    res.json({ success: true, unlocked: true, message: 'کۆدەکە دروستە ✅ ئێستا دەتوانیت دابەزێنیت' });
+}
+
+// ئایا ئەم بەکارهێنەرە کۆدێکی دروستی بەکارهێناوە؟ (بۆ کردنەوەی دوگمەی دابەزاندن)
+async function userHasUnlocked(userId) {
+    if (!userId) return false;
+    const data = await loadUsersFromJSONBin();
+    const user = (data.users || []).find(u => u.id === userId);
+    return !!(user && (user.usedCodes || []).length > 0);
+}
+
+app.post('/api/download-status', async (req, res) => {
+    const unlocked = await userHasUnlocked(req.body.userId);
+    res.json({ success: true, unlocked });
+});
+
+app.post('/api/download-link', async (req, res) => {
+    const unlocked = await userHasUnlocked(req.body.userId);
+    if (!unlocked) {
+        return res.status(403).json({ success: false, message: 'سەرەتا کۆدی دروست بنووسە' });
+    }
+    res.json({ success: true, link: DOWNLOAD_LINK });
+});
+
 // دەستپێکردنی سێرڤەر
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
